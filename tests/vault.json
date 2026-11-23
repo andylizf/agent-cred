@@ -8,5 +8,8 @@
   {"id": "id-dup2", "name": "dup.example",
    "login": {"username": "b", "password": "d2", "uris": [{"uri": "https://dup.example"}]}},
   {"id": "id-nopw", "name": "nopw-item",
-   "login": {"username": "x", "uris": []}}
+   "login": {"username": "x", "uris": []}},
+  {"id": "id-card", "name": "test-visa",
+   "card": {"cardholderName": "Card Holder", "brand": "Visa", "number": "4111111111111111",
+            "expMonth": "11", "expYear": "2030", "code": "123"}}
 ]

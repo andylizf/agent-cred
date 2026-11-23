@@ -8,6 +8,8 @@ never OUT to your stdout/context.
   cred with <id|name> -c '<cmd using "$CRED">'  fetch an AUTHORIZED item → run <cmd> IN A SHELL
                                             with the secret as $CRED. Use when a tool needs the
                                             value as an ARGUMENT. Reference "$CRED"; NEVER print it.
+                                            A card item gives its number as $CRED plus
+                                            $CRED_CARD_NAME/_BRAND/_EXP_MONTH/_EXP_YEAR/_CVV.
   cred with <id|name> -- <argv…>            fetch → exec argv DIRECTLY (no shell). Best when the
                                             tool reads $CRED from its ENVIRONMENT — the secret
                                             then never appears in argv or in `ps`.
@@ -192,6 +194,11 @@ def main():
         sys.stderr.write("cred: OK  item=%s  (secret injected as $CRED; cred never printed it)\n" % r.get("item", item))
         env = dict(os.environ)
         env["CRED"] = r["secret"]
+        card = r.get("card") or {}
+        for key, var in (("cardholderName", "NAME"), ("brand", "BRAND"), ("expMonth", "EXP_MONTH"),
+                         ("expYear", "EXP_YEAR"), ("code", "CVV")):
+            if key in card:
+                env["CRED_CARD_" + var] = card[key]
         os.execvpe(child[0], child, env)              # child inherits $CRED; cred outputs nothing itself
 
     elif cmd == "get":

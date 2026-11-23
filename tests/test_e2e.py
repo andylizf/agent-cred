@@ -168,6 +168,13 @@ class E2E(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertNotIn("gh-secret", o + e)
 
+    def test_card_item_gives_number_and_card_fields(self):
+        self.cred("unlock", "test-visa", pw=PW)
+        rc, o, e = self.cred("with", "test-visa", "-c",
+                             'printf "%s|%s|%s|%s|%s" "$CRED" "$CRED_CARD_EXP_MONTH" "$CRED_CARD_EXP_YEAR" '
+                             '"$CRED_CARD_CVV" "$CRED_CARD_NAME"')
+        self.assertEqual(o, "4111111111111111|11|2030|123|Card Holder")
+
     def test_unlock_requires_item(self):
         # The bare no-argument form is gone; whole-vault access is the explicit "*" scope above.
         rc, o, e = self.cred("unlock")

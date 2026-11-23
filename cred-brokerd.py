@@ -249,12 +249,18 @@ def handle(req):
         if not authorized:
             return {"error": "not-authorized", "item": it.get("name") or item,
                     "authorized": sorted(state["scopes"])}
-        secret = ((it.get("login") or {}).get("password") or "")
+        # A card item has no login; its number is the secret and the other card fields
+        # travel with it, since a checkout form needs expiry and CVV as well.
+        card = it.get("card") or {}
+        secret = ((it.get("login") or {}).get("password") or "") or (card.get("number") or "")
         if not secret:
             return {"error": "no-password", "item": it.get("name") or item,
-                    "detail": "item has no login.password field"}
+                    "detail": "item has no login.password or card.number field"}
         log("delivered '%s' to %s (scoped; session stays open)" % (it.get("name") or item, requester))
-        return {"secret": secret, "item": it.get("name") or item}
+        resp = {"secret": secret, "item": it.get("name") or item}
+        if card.get("number"):
+            resp["card"] = {k: card.get(k) or "" for k in ("cardholderName", "brand", "expMonth", "expYear", "code")}
+        return resp
 
     return {"error": "unknown-cmd", "detail": str(cmd)}
 
