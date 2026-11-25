@@ -33,6 +33,7 @@ DEFAULTS = {
     "run_dir": os.path.join(HOME, ".cred"),   # socket + catalog + log live here (0700)
     "autolock_hours": 8,                       # session auto-locks this long after unlock
     "sync_ttl_seconds": 60,                    # re-sync before a fetch if cache is older than this
+    "bw_timeout_seconds": 120,                 # a bw call running longer than this is killed and reported
     "proxy": None,                             # optional http(s) proxy for `bw` network calls
     "bw_bin": "bw",                            # Bitwarden CLI binary
 }
@@ -62,6 +63,11 @@ SYNC_TTL = float(CFG["sync_ttl_seconds"])
 # scopes: the set of item-refs (as the human typed them) authorized this session.
 state = {"session": None, "unlocked_at": 0.0, "last_sync": 0.0, "scopes": set()}
 slock = threading.Lock()
+# One bw process at a time: concurrent bw processes share one data.json (vault cache and
+# auth tokens) and, under a burst of agent requests, stalled each other for minutes.
+bwlock = threading.Lock()
+synclock = threading.Lock()
+BW_TIMEOUT = float(CFG.get("bw_timeout_seconds", 120))
 
 
 def log(m):
@@ -77,7 +83,17 @@ def bw(args, session=None):
         env["HTTP_PROXY"] = CFG["proxy"]
     if session:
         env["BW_SESSION"] = session
-    return subprocess.run([CFG["bw_bin"]] + args, capture_output=True, text=True, env=env)
+    return run_bw([CFG["bw_bin"]] + args, env)
+
+
+def run_bw(argv, env, stdin=subprocess.DEVNULL):
+    with bwlock:
+        try:
+            return subprocess.run(argv, capture_output=True, text=True, env=env, stdin=stdin,
+                                  timeout=BW_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            log("bw %s timed out after %ds (killed)" % (argv[1] if len(argv) > 1 else "", BW_TIMEOUT))
+            return subprocess.CompletedProcess(argv, 124, "", "bw timed out after %ds" % BW_TIMEOUT)
 
 
 def meta(i):
@@ -111,8 +127,10 @@ def do_sync(reason=""):
 
 
 def sync_if_stale():
-    if time.time() - state["last_sync"] > SYNC_TTL:
-        do_sync("stale cache before fetch")
+    # Requests arriving together wait here and find the cache fresh, so a burst costs one sync.
+    with synclock:
+        if time.time() - state["last_sync"] > SYNC_TTL:
+            do_sync("stale cache before fetch")
 
 
 def session_ok():
@@ -137,6 +155,8 @@ def item_and_scope(item):
     password, so callers need no second call. error_str is set for not-found / ambiguous.
     """
     r = bw(["get", "item", item], state["session"])
+    if r.returncode == 124:
+        return None, False, "bw-timeout"
     if r.returncode != 0:
         detail = r.stderr.strip().lower()
         if "more than one" in detail or "multiple" in detail:
@@ -167,10 +187,9 @@ def handle(req):
         items = [s for s in (req.get("items") or []) if s and s.strip()]
         if not items:
             return {"error": "no-item", "detail": "name at least one item: cred unlock <item> [item2 ...]"}
-        r = subprocess.run([CFG["bw_bin"], "unlock", "--passwordenv", "BW_PASSWORD", "--raw"],
-                           capture_output=True, text=True,
-                           env={**os.environ, "HOME": HOME, "BW_PASSWORD": req.get("password", ""),
-                                **({"HTTPS_PROXY": CFG["proxy"], "HTTP_PROXY": CFG["proxy"]} if CFG["proxy"] else {})})
+        r = run_bw([CFG["bw_bin"], "unlock", "--passwordenv", "BW_PASSWORD", "--raw"],
+                   {**os.environ, "HOME": HOME, "BW_PASSWORD": req.get("password", ""),
+                    **({"HTTPS_PROXY": CFG["proxy"], "HTTP_PROXY": CFG["proxy"]} if CFG["proxy"] else {})})
         if r.returncode != 0:
             return {"error": "unlock-failed", "detail": r.stderr.strip()[:200]}
         with slock:

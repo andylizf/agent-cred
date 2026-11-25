@@ -203,3 +203,36 @@ class AutolockDisabled(E2E):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Burst(E2E):
+    """Several agents asking at once: one bw process at a time, and one sync for the burst."""
+
+    def test_concurrent_requests_serialize_bw_and_share_one_sync(self):
+        trace = os.path.join(self.tmp, "trace")
+        os.makedirs(trace)
+        rc, o, e = self.cred("unlock", "github", pw=PW)
+        self.assertEqual(rc, 0, o + e)
+        # Make the cache stale, then fire five finds together with a slow fake bw.
+        self.env.update(FAKE_BW_TRACE=trace, FAKE_BW_DELAY="0.3")
+        self.proc.terminate(); self.proc.wait(timeout=5)
+        self.proc = subprocess.Popen([sys.executable, DAEMON], env=self.env, stdout=self.dlog, stderr=self.dlog)
+        sock = os.path.join(self.tmp, "cred.sock")
+        for _ in range(100):
+            if os.path.exists(sock) and self.cred("status")[0] == 0:
+                break
+            time.sleep(0.05)
+        rc, o, e = self.cred("unlock", "github", pw=PW)
+        self.assertEqual(rc, 0, o + e)
+        open(os.path.join(trace, "calls.log"), "w").close()
+        state_file = None
+        procs = [subprocess.Popen([sys.executable, CRED, "find", "git"], env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                 for _ in range(5)]
+        outs = [p.communicate(timeout=60) for p in procs]
+        self.assertTrue(all(p.returncode == 0 for p in procs), outs)
+        calls = [l.split() for l in open(os.path.join(trace, "calls.log")) if l.strip()]
+        self.assertTrue(calls)
+        self.assertEqual(max(int(n) for _, n in calls), 0, calls)   # never two bw at once
+        self.assertLessEqual(sum(1 for c, _ in calls if c == "sync"), 1, calls)
+

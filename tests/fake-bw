@@ -9,7 +9,7 @@ Supported:
   bw get item <id|name|uri>                    -> the one matching item (with login.password),
                                                   or errors 'Not found.' / 'More than one result found.'
 """
-import json, os, sys
+import json, os, sys, time
 
 ACCEPT_PW = "correct-pw"
 
@@ -26,8 +26,32 @@ def hay(i):
     return " ".join(parts).lower()
 
 
+def trace(cmd):
+    """With $FAKE_BW_TRACE set, log each call and how many other fake-bw processes were
+    running when it started, and hold for $FAKE_BW_DELAY seconds so overlaps can happen."""
+    d = os.environ.get("FAKE_BW_TRACE")
+    if not d:
+        return lambda: None
+    mine = os.path.join(d, "running.%d" % os.getpid())
+    others = len([f for f in os.listdir(d) if f.startswith("running.")])
+    open(mine, "w").close()
+    with open(os.path.join(d, "calls.log"), "a") as f:
+        f.write("%s %d\n" % (cmd, others))
+    time.sleep(float(os.environ.get("FAKE_BW_DELAY", "0")))
+    return lambda: os.unlink(mine)
+
+
 def main():
     a = sys.argv[1:]
+    if a:
+        done = trace(a[0])
+        try:
+            return _main(a)
+        finally:
+            done()
+
+
+def _main(a):
     if not a:
         sys.exit(1)
     cmd = a[0]

@@ -7,3 +7,4 @@ broker.log
 config.json
 __pycache__/
 *.pyc
+tmp/
