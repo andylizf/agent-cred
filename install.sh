@@ -60,7 +60,9 @@ case "$(uname -s)" in
   <dict><key>PATH</key><string>$SERVICE_PATH</string></dict>
   <key>KeepAlive</key><true/>
   <key>RunAtLoad</key><true/>
-  <key>ProcessType</key><string>Background</string>
+  <!-- Standard, not Background: Background clamps the daemon and every bw it runs to the lowest
+       CPU and IO tier, and on a busy Mac one bw call then takes minutes instead of seconds. -->
+  <key>ProcessType</key><string>Standard</string>
   <key>StandardOutPath</key><string>$RUN_DIR_DEFAULT/stdout.log</string>
   <key>StandardErrorPath</key><string>$RUN_DIR_DEFAULT/stderr.log</string>
 </dict>
