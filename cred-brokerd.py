@@ -20,9 +20,10 @@ Commands (see the `cred` CLI for the human/agent-facing surface):
   find <query>     : agent, FREE → returns names/usernames/uris only (NEVER passwords).
   get <item>       : agent → returns ONE authorized secret (the `cred` CLI injects it as
                      $CRED into a child command; the raw value is refused to non-TTY stdout).
-  archive <item>   : archive ONE authorized item (hidden from lists, restorable with
-                     `bw restore item <id>`; nothing is deleted).
-  rename <item> <name> : give ONE authorized item a new name. Neither returns a secret.
+  archive <item>   : move ONE authorized item into the archive folder, which `find` hides
+                     by default. A plain Bitwarden folder, so no Premium plan is needed
+                     and nothing is deleted; `unarchive` moves it back out.
+  rename <item> <name> : give ONE authorized item a new name. None of these returns a secret.
 
 No external approval service is required: the human's `cred unlock <item>` IS the approval.
 """
@@ -39,6 +40,7 @@ DEFAULTS = {
     "bw_timeout_seconds": 120,                 # a bw call running longer than this is killed and reported
     "proxy": None,                             # optional http(s) proxy for `bw` network calls
     "bw_bin": "bw",                            # Bitwarden CLI binary
+    "archive_folder": "Archive",               # Bitwarden folder `cred archive` moves items into
 }
 
 def load_config():
@@ -101,10 +103,29 @@ def run_bw(argv, env, input=None):
             return subprocess.CompletedProcess(argv, 124, "", "bw timed out after %ds" % BW_TIMEOUT)
 
 
-def meta(i):
+def meta(i, archive_id=None):
     login = i.get("login") or {}
     return {"id": i["id"], "name": i.get("name"), "username": login.get("username"),
-            "uris": [u.get("uri") for u in login.get("uris", [])]}
+            "uris": [u.get("uri") for u in login.get("uris", [])],
+            "archived": bool(archive_id) and i.get("folderId") == archive_id}
+
+
+def archive_folder_id(session, create=False):
+    """Id of the archive folder, creating it when asked. Bitwarden's own archive needs a
+    Premium plan; a folder does not, and it syncs to every client the same way."""
+    r = bw(["list", "folders"], session)
+    if r.returncode == 0:
+        for f in json.loads(r.stdout or "[]"):
+            if f.get("name") == CFG["archive_folder"]:
+                return f["id"]
+    if not create:
+        return None
+    r = bw(["create", "folder"], session,
+           input=base64.b64encode(json.dumps({"name": CFG["archive_folder"]}).encode()).decode())
+    if r.returncode != 0:
+        log("archive folder create failed: " + r.stderr.strip()[:120])
+        return None
+    return json.loads(r.stdout)["id"]
 
 
 def build_catalog(session):
@@ -113,7 +134,8 @@ def build_catalog(session):
     if r.returncode != 0:
         log("catalog build failed: " + r.stderr.strip()[:120])
         return 0
-    cat = [meta(i) for i in json.loads(r.stdout or "[]")]
+    aid = archive_folder_id(session)
+    cat = [meta(i, aid) for i in json.loads(r.stdout or "[]")]
     with open(CATALOG, "w") as f:
         json.dump(cat, f)
     os.chmod(CATALOG, 0o600)
@@ -238,6 +260,12 @@ def handle(req):
 
     if cmd == "find":
         q = req.get("query", "")
+        show_archived = bool(req.get("all"))
+
+        def shown(items):
+            hidden = sum(1 for it in items if it.get("archived"))
+            return {"items": [it for it in items if show_archived or not it.get("archived")],
+                    "archived_hidden": 0 if show_archived else hidden}
         if session_ok():                              # unlocked → query the live vault (fresh) + refresh catalog
             try:
                 sync_if_stale()
@@ -245,7 +273,8 @@ def handle(req):
                 pass
             r = bw(["list", "items", "--search", q], state["session"])
             if r.returncode == 0:
-                return {"items": [meta(i) for i in json.loads(r.stdout or "[]")], "source": "live"}
+                aid = archive_folder_id(state["session"])
+                return dict(shown([meta(i, aid) for i in json.loads(r.stdout or "[]")]), source="live")
         try:                                          # locked → search the cached no-secret catalog
             cat = json.load(open(CATALOG))
         except Exception:
@@ -256,7 +285,7 @@ def handle(req):
             hay = " ".join(filter(None, [it.get("name") or "", it.get("username") or ""] +
                                   (it.get("uris") or []))).lower()
             return ql in hay
-        return {"items": [it for it in cat if hit(it)], "source": "catalog"}
+        return dict(shown([it for it in cat if hit(it)]), source="catalog")
 
     if cmd == "get":
         item = req.get("item", "")
@@ -286,7 +315,7 @@ def handle(req):
             resp["card"] = {k: card.get(k) or "" for k in ("cardholderName", "brand", "expMonth", "expYear", "code")}
         return resp
 
-    if cmd in ("archive", "rename"):
+    if cmd in ("archive", "unarchive", "rename"):
         item = req.get("item", "")
         if not session_ok():
             return {"error": "locked", "item": item}
@@ -301,20 +330,27 @@ def handle(req):
             return {"error": "not-authorized", "item": it.get("name") or item,
                     "authorized": sorted(state["scopes"])}
         old = it.get("name") or item
-        if cmd == "archive":
-            r = bw(["archive", "item", it["id"]], state["session"])
-        else:
+        if cmd == "rename":
             name = (req.get("name") or "").strip()
             if not name:
                 return {"error": "no-name", "item": old}
             it["name"] = name
-            # The item JSON carries the password, so it goes in on stdin, never in argv.
-            r = bw(["edit", "item", it["id"]], state["session"],
-                   input=base64.b64encode(json.dumps(it).encode()).decode())
+        elif cmd == "archive":
+            aid = archive_folder_id(state["session"], create=True)
+            if not aid:
+                return {"error": "archive-failed", "item": old,
+                        "detail": "could not find or create folder %r" % CFG["archive_folder"]}
+            it["folderId"] = aid
+        else:
+            # Back to no folder: the folder it sat in before archiving is not recorded.
+            it["folderId"] = None
+        # The item JSON carries the password, so it goes in on stdin, never in argv.
+        r = bw(["edit", "item", it["id"]], state["session"],
+               input=base64.b64encode(json.dumps(it).encode()).decode())
         if r.returncode != 0:
             return {"error": cmd + "-failed", "item": old, "detail": r.stderr.strip()[:200]}
-        build_catalog(state["session"])           # so `find` stops showing the old state
-        log("%s '%s'%s (id %s)" % ("archived" if cmd == "archive" else "renamed", old,
+        build_catalog(state["session"])           # so `find` reflects the change
+        log("%s '%s'%s (id %s)" % (cmd + "d" if cmd != "rename" else "renamed", old,
                                    " -> '%s'" % it["name"] if cmd == "rename" else "", it["id"]))
         return {"ok": True, "id": it["id"], "item": old, "name": it.get("name")}
 

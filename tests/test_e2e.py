@@ -186,7 +186,7 @@ class E2E(unittest.TestCase):
 
     def test_archive_and_rename_need_authorization(self):
         self.cred("unlock", "github.com", pw=PW)
-        for args in (("archive", "aws-prod"), ("rename", "aws-prod", "x")):
+        for args in (("archive", "aws-prod"), ("unarchive", "aws-prod"), ("rename", "aws-prod", "x")):
             rc, o, e = self.cred(*args)
             self.assertNotEqual(rc, 0)
             self.assertIn("cred: DENIED  item=aws-prod", o)
@@ -204,18 +204,37 @@ class E2E(unittest.TestCase):
         rc, o, e = self.cred("find", "[old]")
         self.assertIn("matches=1", o)
 
-    def test_archive_removes_the_item_from_find(self):
+    def test_archive_hides_from_find_and_unarchive_brings_it_back(self):
         self.cred("unlock", "aws-prod", pw=PW)
         rc, o, e = self.cred("archive", "aws-prod")
         self.assertEqual(rc, 0, o + e)
         self.assertIn("cred: ARCHIVED  item=aws-prod  id=id-aws", o)
-        self.assertIn("bw restore item id-aws", o)
+        self.assertIn("cred unarchive id-aws", o)
         self.assertNotIn("aws-secret", o + e)
         rc, o, e = self.cred("find", "aws-prod")
         self.assertIn("matches=0", o)
+        self.assertIn("1 archived match hidden", o)
+        rc, o, e = self.cred("find", "--all", "aws-prod")
+        self.assertIn("matches=1", o)
+        self.assertIn("aws-prod  [archived]", o)
+        # still in the vault, secret intact
+        rc, o, e = self.cred("with", "id-aws", "-c", 'printf %s "$CRED"')
+        self.assertEqual(o, "aws-secret")
+        rc, o, e = self.cred("unarchive", "id-aws")
+        self.assertIn("cred: UNARCHIVED  item=aws-prod  id=id-aws", o)
+        rc, o, e = self.cred("find", "aws-prod")
+        self.assertIn("matches=1", o)
+        self.assertNotIn("[archived]", o)
+
+    def test_archive_reuses_the_folder(self):
+        self.cred("unlock", "*", pw=PW)
+        self.cred("archive", "aws-prod")
+        self.cred("archive", "id-github")
+        with open(self.vault + ".folders") as f:
+            self.assertEqual([x["name"] for x in json.load(f)], ["Archive"])
 
     def test_archive_and_rename_usage(self):
-        for args in (("archive",), ("rename", "github.com")):
+        for args in (("archive",), ("unarchive",), ("rename", "github.com")):
             rc, o, e = self.cred(*args)
             self.assertNotEqual(rc, 0)
             self.assertIn("usage", (o + e).lower())

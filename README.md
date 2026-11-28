@@ -99,7 +99,8 @@ cred with stripe-prod -c 'curl -u "user:$CRED" https://api.stripe.com/v1/charges
 
 # Tidying an authorized item (no secret is printed or fetched):
 cred rename stripe-prod "[old] stripe-prod"  # new name
-cred archive stripe-prod                     # hidden from lists; undo with `bw restore item <id>`
+cred archive stripe-prod                     # into the "Archive" folder; `cred find` hides it
+cred unarchive stripe-prod                   # back out; `cred find --all` lists archived items
 ```
 
 **Getting the secret into a command.** `cred` injects the secret as the `$CRED` environment
@@ -120,7 +121,7 @@ variable of the command it runs. There are two forms:
 The agent contract, machine-readable:
 
 - Every response's **first line** is `cred: <STATE> ...` where `<STATE>` is one of
-  `UNLOCKED`, `LOCKED`, `FOUND`, `OK`, `ARCHIVED`, `RENAMED`, `DENIED`, `NOT-FOUND`, `AMBIGUOUS`,
+  `UNLOCKED`, `LOCKED`, `FOUND`, `OK`, `ARCHIVED`, `UNARCHIVED`, `RENAMED`, `DENIED`, `NOT-FOUND`, `AMBIGUOUS`,
   `SYNCED`, `ERROR`, `REFUSED`.
 - Lines beginning `→ agent:` or `→ human:` give the **single next action**. If a fetch is
   `DENIED` (item not authorized), relay the exact `cred unlock <item>` to the human, then
