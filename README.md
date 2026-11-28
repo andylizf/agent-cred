@@ -96,6 +96,10 @@ cred find stripe                            # discover items (metadata only, no 
 # Two ways to consume the secret — pick by how the target tool takes its value:
 cred with stripe-prod -- deploy-tool        # tool reads $CRED from its ENV — safest (no argv/ps leak)
 cred with stripe-prod -c 'curl -u "user:$CRED" https://api.stripe.com/v1/charges'   # tool needs it as an arg
+
+# Tidying an authorized item (no secret is printed or fetched):
+cred rename stripe-prod "[old] stripe-prod"  # new name
+cred archive stripe-prod                     # hidden from lists; undo with `bw restore item <id>`
 ```
 
 **Getting the secret into a command.** `cred` injects the secret as the `$CRED` environment
@@ -116,8 +120,8 @@ variable of the command it runs. There are two forms:
 The agent contract, machine-readable:
 
 - Every response's **first line** is `cred: <STATE> ...` where `<STATE>` is one of
-  `UNLOCKED`, `LOCKED`, `FOUND`, `OK`, `DENIED`, `NOT-FOUND`, `AMBIGUOUS`, `SYNCED`, `ERROR`,
-  `REFUSED`.
+  `UNLOCKED`, `LOCKED`, `FOUND`, `OK`, `ARCHIVED`, `RENAMED`, `DENIED`, `NOT-FOUND`, `AMBIGUOUS`,
+  `SYNCED`, `ERROR`, `REFUSED`.
 - Lines beginning `→ agent:` or `→ human:` give the **single next action**. If a fetch is
   `DENIED` (item not authorized), relay the exact `cred unlock <item>` to the human, then
   re-run your command.

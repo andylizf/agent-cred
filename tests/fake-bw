@@ -8,8 +8,10 @@ Supported:
   bw list items [--search Q]                   -> JSON array (filtered by name/username/uri)
   bw get item <id|name|uri>                    -> the one matching item (with login.password),
                                                   or errors 'Not found.' / 'More than one result found.'
+  bw archive item <id>                         -> drops the item from the vault file
+  bw edit item <id>  (base64 JSON on stdin)    -> replaces the item in the vault file
 """
-import json, os, sys, time
+import base64, json, os, sys, time
 
 ACCEPT_PW = "correct-pw"
 
@@ -91,6 +93,22 @@ def _main(a):
             sys.exit(1)
         sys.stderr.write("Not found.")
         sys.exit(1)
+
+    if cmd in ("archive", "edit") and len(a) >= 3 and a[1] == "item":
+        items = vault()
+        idx = [n for n, i in enumerate(items) if i.get("id") == a[2]]
+        if not idx:
+            sys.stderr.write("Not found.")
+            sys.exit(1)
+        if cmd == "archive":
+            items.pop(idx[0])
+        else:
+            items[idx[0]] = json.loads(base64.b64decode(sys.stdin.read()))
+        with open(os.environ["FAKE_BW_VAULT"], "w") as f:
+            json.dump(items, f)
+        if cmd == "edit":
+            sys.stdout.write(json.dumps(items[idx[0]]))
+        return
 
     sys.stderr.write("fake-bw: unhandled args: " + " ".join(a))
     sys.exit(2)

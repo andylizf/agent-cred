@@ -27,7 +27,10 @@ class E2E(unittest.TestCase):
             json.dump(cfg, f)
         os.chmod(FAKE_BW, 0o755)
         self.env = dict(os.environ)
-        self.env.update(CRED_CONFIG=self.cfg_path, FAKE_BW_VAULT=VAULT)
+        # A per-test copy: archive and rename write to the vault.
+        self.vault = os.path.join(self.tmp, "vault.json")
+        shutil.copy(VAULT, self.vault)
+        self.env.update(CRED_CONFIG=self.cfg_path, FAKE_BW_VAULT=self.vault)
         self.dlog = open(os.path.join(self.tmp, "daemon.err"), "w")
         self.proc = subprocess.Popen([sys.executable, DAEMON], env=self.env,
                                      stdout=self.dlog, stderr=self.dlog)
@@ -180,6 +183,42 @@ class E2E(unittest.TestCase):
         rc, o, e = self.cred("unlock")
         self.assertNotEqual(rc, 0)
         self.assertIn("usage", (o + e).lower())
+
+    def test_archive_and_rename_need_authorization(self):
+        self.cred("unlock", "github.com", pw=PW)
+        for args in (("archive", "aws-prod"), ("rename", "aws-prod", "x")):
+            rc, o, e = self.cred(*args)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("cred: DENIED  item=aws-prod", o)
+        with open(self.vault) as f:
+            self.assertIn("aws-prod", [i["name"] for i in json.load(f)])
+
+    def test_rename_keeps_the_secret_and_never_prints_it(self):
+        self.cred("unlock", "github.com", "id-github", pw=PW)
+        rc, o, e = self.cred("rename", "github.com", "[old]", "github")
+        self.assertEqual(rc, 0, o + e)
+        self.assertIn("cred: RENAMED  id=id-github  github.com -> [old] github", o)
+        self.assertNotIn("gh-secret", o + e)
+        rc, o, e = self.cred("with", "id-github", "-c", 'printf %s "$CRED"')
+        self.assertEqual(o, "gh-secret")
+        rc, o, e = self.cred("find", "[old]")
+        self.assertIn("matches=1", o)
+
+    def test_archive_removes_the_item_from_find(self):
+        self.cred("unlock", "aws-prod", pw=PW)
+        rc, o, e = self.cred("archive", "aws-prod")
+        self.assertEqual(rc, 0, o + e)
+        self.assertIn("cred: ARCHIVED  item=aws-prod  id=id-aws", o)
+        self.assertIn("bw restore item id-aws", o)
+        self.assertNotIn("aws-secret", o + e)
+        rc, o, e = self.cred("find", "aws-prod")
+        self.assertIn("matches=0", o)
+
+    def test_archive_and_rename_usage(self):
+        for args in (("archive",), ("rename", "github.com")):
+            rc, o, e = self.cred(*args)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("usage", (o + e).lower())
 
 
 class AutolockDisabled(E2E):

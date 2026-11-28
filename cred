@@ -18,6 +18,11 @@ never OUT to your stdout/context.
   cred get <id|name>                        ⚠ prints the raw secret → ENTERS YOUR CONTEXT.
                                             Human terminal ONLY (refused when stdout isn't a TTY).
 
+Changing an AUTHORIZED item (no secret is printed or fetched into your context):
+  cred archive <id|name>                    archive it: hidden from lists and autofill, nothing
+                                            deleted; undo with `bw restore item <id>`.
+  cred rename <id|name> <new name…>         give it a new name.
+
 Human/session management:
   cred unlock <item> [item2 ...]  authorize items (asks for the Bitwarden master password).
   cred status | cred lock | cred sync
@@ -215,6 +220,22 @@ def main():
             print(r["secret"])
         else:
             sys.exit(render_error(r, a[1]))
+
+    elif cmd in ("archive", "rename"):
+        if len(a) < 2 or (cmd == "rename" and len(a) < 3):
+            sys.exit("usage: cred archive <id|name>\n       cred rename <id|name> <new name…>")
+        req = {"cmd": cmd, "item": a[1]}
+        if cmd == "rename":
+            req["name"] = " ".join(a[2:])
+        r = call(req)
+        if not r.get("ok"):
+            sys.exit(render_error(r, a[1]))
+        if cmd == "archive":
+            out("cred: ARCHIVED  item=%s  id=%s" % (r.get("item"), r.get("id")))
+            out("Hidden from lists and autofill; nothing was deleted.")
+            out("  → human: undo with  bw restore item %s" % r.get("id"))
+        else:
+            out("cred: RENAMED  id=%s  %s -> %s" % (r.get("id"), r.get("item"), r.get("name")))
 
     else:
         sys.exit("cred: unknown command %r  (try `cred help`)" % cmd)

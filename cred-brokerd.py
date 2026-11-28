@@ -20,10 +20,13 @@ Commands (see the `cred` CLI for the human/agent-facing surface):
   find <query>     : agent, FREE → returns names/usernames/uris only (NEVER passwords).
   get <item>       : agent → returns ONE authorized secret (the `cred` CLI injects it as
                      $CRED into a child command; the raw value is refused to non-TTY stdout).
+  archive <item>   : archive ONE authorized item (hidden from lists, restorable with
+                     `bw restore item <id>`; nothing is deleted).
+  rename <item> <name> : give ONE authorized item a new name. Neither returns a secret.
 
 No external approval service is required: the human's `cred unlock <item>` IS the approval.
 """
-import json, os, socket, threading, time, subprocess
+import base64, json, os, socket, threading, time, subprocess
 
 HOME = os.path.expanduser("~")
 
@@ -75,7 +78,7 @@ def log(m):
         f.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), m))
 
 
-def bw(args, session=None):
+def bw(args, session=None, input=None):
     env = dict(os.environ)
     env["HOME"] = HOME
     if CFG["proxy"]:
@@ -83,13 +86,15 @@ def bw(args, session=None):
         env["HTTP_PROXY"] = CFG["proxy"]
     if session:
         env["BW_SESSION"] = session
-    return run_bw([CFG["bw_bin"]] + args, env)
+    return run_bw([CFG["bw_bin"]] + args, env, input=input)
 
 
-def run_bw(argv, env, stdin=subprocess.DEVNULL):
+def run_bw(argv, env, input=None):
     with bwlock:
         try:
-            return subprocess.run(argv, capture_output=True, text=True, env=env, stdin=stdin,
+            # input (when given) goes to bw's stdin; otherwise stdin is closed so bw never waits on it.
+            return subprocess.run(argv, capture_output=True, text=True, env=env, input=input,
+                                  stdin=None if input is not None else subprocess.DEVNULL,
                                   timeout=BW_TIMEOUT)
         except subprocess.TimeoutExpired:
             log("bw %s timed out after %ds (killed)" % (argv[1] if len(argv) > 1 else "", BW_TIMEOUT))
@@ -280,6 +285,38 @@ def handle(req):
         if card.get("number"):
             resp["card"] = {k: card.get(k) or "" for k in ("cardholderName", "brand", "expMonth", "expYear", "code")}
         return resp
+
+    if cmd in ("archive", "rename"):
+        item = req.get("item", "")
+        if not session_ok():
+            return {"error": "locked", "item": item}
+        try:
+            sync_if_stale()
+        except Exception as e:
+            log("sync_if_stale err: %s" % e)
+        it, authorized, err = item_and_scope(item)
+        if err:
+            return {"error": err, "item": item}
+        if not authorized:
+            return {"error": "not-authorized", "item": it.get("name") or item,
+                    "authorized": sorted(state["scopes"])}
+        old = it.get("name") or item
+        if cmd == "archive":
+            r = bw(["archive", "item", it["id"]], state["session"])
+        else:
+            name = (req.get("name") or "").strip()
+            if not name:
+                return {"error": "no-name", "item": old}
+            it["name"] = name
+            # The item JSON carries the password, so it goes in on stdin, never in argv.
+            r = bw(["edit", "item", it["id"]], state["session"],
+                   input=base64.b64encode(json.dumps(it).encode()).decode())
+        if r.returncode != 0:
+            return {"error": cmd + "-failed", "item": old, "detail": r.stderr.strip()[:200]}
+        build_catalog(state["session"])           # so `find` stops showing the old state
+        log("%s '%s'%s (id %s)" % ("archived" if cmd == "archive" else "renamed", old,
+                                   " -> '%s'" % it["name"] if cmd == "rename" else "", it["id"]))
+        return {"ok": True, "id": it["id"], "item": old, "name": it.get("name")}
 
     return {"error": "unknown-cmd", "detail": str(cmd)}
 
