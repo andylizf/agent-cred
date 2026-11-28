@@ -97,6 +97,10 @@ cred find stripe                            # discover items (metadata only, no 
 cred with stripe-prod -- deploy-tool        # tool reads $CRED from its ENV — safest (no argv/ps leak)
 cred with stripe-prod -c 'curl -u "user:$CRED" https://api.stripe.com/v1/charges'   # tool needs it as an arg
 
+# Registering a new account: the broker generates and stores the password, then authorizes it
+cred add portal.example --username me@example.com --uri https://portal.example --generate
+cred with portal.example -- signup-tool
+
 # Tidying an authorized item (no secret is printed or fetched):
 cred rename stripe-prod "[old] stripe-prod"  # new name
 cred archive stripe-prod                     # into the "Archive" folder; `cred find` hides it
@@ -121,11 +125,39 @@ variable of the command it runs. There are two forms:
 The agent contract, machine-readable:
 
 - Every response's **first line** is `cred: <STATE> ...` where `<STATE>` is one of
-  `UNLOCKED`, `LOCKED`, `FOUND`, `OK`, `ARCHIVED`, `UNARCHIVED`, `RENAMED`, `DENIED`, `NOT-FOUND`, `AMBIGUOUS`,
-  `SYNCED`, `ERROR`, `REFUSED`.
+  `UNLOCKED`, `LOCKED`, `FOUND`, `OK`, `ADDED`, `EXISTS`, `ARCHIVED`, `UNARCHIVED`, `RENAMED`, `DENIED`,
+  `NOT-FOUND`, `AMBIGUOUS`, `SYNCED`, `ERROR`, `REFUSED`.
 - Lines beginning `→ agent:` or `→ human:` give the **single next action**. If a fetch is
   `DENIED` (item not authorized), relay the exact `cred unlock <item>` to the human, then
   re-run your command.
+
+## Creating a credential (an account the agent registers)
+
+The read path above assumes the secret already exists. When an agent is the one *opening* an
+account — a government portal, a vendor, a SaaS trial — there was no way to get the new
+password into the vault without a human, so it ended up in a file on one machine with a note
+saying "move this into your password manager", and nobody did. `cred add` closes that gap:
+
+```
+cred add <name> --username <u> [--uri <url>] (--generate | --from-file <path> | --prompt)
+         [--notes <text>] [--length N]
+```
+
+The **daemon** generates the password (letters, digits and `-_!@#$%`, 24 characters by default),
+writes a login item to Bitwarden, syncs, and authorizes the item for the current session — so
+the agent signs up and logs in with `cred with <name>` and never holds the value. Bitwarden's
+own sync carries the item to every other machine's broker. A name that already exists is
+reported as `EXISTS` and nothing is created, because two items with one name would make every
+later `cred with <name>` `AMBIGUOUS`.
+
+Two other sources, for the cases where the password already exists:
+
+- `--from-file <path>` — the daemon reads the file (whole content, whitespace-stripped). Use
+  it to retire a password sitting on disk, then delete the file.
+- `--prompt` — the human types it at the terminal (`getpass`, never echoed).
+
+`add` needs an open session (any `cred unlock`) and prints `cred: ADDED  item=<name>  id=<id>`
+on success.
 
 ## Freshness
 
@@ -176,7 +208,7 @@ remote approval plugins (approve a fetch from your phone via Notion / Telegram /
 
 Tests are pure-stdlib (no dependencies). They run the **real daemon and CLI** against a fake
 `bw` (`tests/fake-bw`) backed by a JSON vault, so the whole flow — unlock, additive scopes,
-`with` (`-c` and `--`), `get` refusal, `find`, `sync` — is exercised without real Bitwarden or
+`with` (`-c` and `--`), `get` refusal, `find`, `sync`, `add` — is exercised without real Bitwarden or
 a network:
 
 ```bash

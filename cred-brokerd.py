@@ -20,6 +20,10 @@ Commands (see the `cred` CLI for the human/agent-facing surface):
   find <query>     : agent, FREE → returns names/usernames/uris only (NEVER passwords).
   get <item>       : agent → returns ONE authorized secret (the `cred` CLI injects it as
                      $CRED into a child command; the raw value is refused to non-TTY stdout).
+  add <name> ...   : agent → CREATE a login item (an account the agent is registering). The
+                     daemon generates the password itself, or reads it from a file / the
+                     human's prompt, writes the item to the vault and authorizes it for this
+                     session. The agent never sees the value; it logs in via `cred with`.
   archive <item>   : move ONE authorized item into the archive folder, which `find` hides
                      by default. A plain Bitwarden folder, so no Premium plan is needed
                      and nothing is deleted; `unarchive` moves it back out.
@@ -27,7 +31,7 @@ Commands (see the `cred` CLI for the human/agent-facing surface):
 
 No external approval service is required: the human's `cred unlock <item>` IS the approval.
 """
-import base64, json, os, socket, threading, time, subprocess
+import base64, json, os, secrets, socket, string, threading, time, subprocess
 
 HOME = os.path.expanduser("~")
 
@@ -207,6 +211,17 @@ def item_and_scope(item):
     return it, authorized, None
 
 
+def generate_password(length=24):
+    """Letters, digits and a symbol set that ordinary sign-up forms accept; at least one of each."""
+    length = max(12, min(int(length), 128))
+    classes = [string.ascii_lowercase, string.ascii_uppercase, string.digits, "-_!@#$%"]
+    pool = "".join(classes)
+    while True:
+        pw = "".join(secrets.choice(pool) for _ in range(length))
+        if all(any(c in cls for c in pw) for cls in classes):
+            return pw
+
+
 def handle(req):
     cmd = req.get("cmd")
 
@@ -353,6 +368,63 @@ def handle(req):
         log("%s '%s'%s (id %s)" % (cmd + "d" if cmd != "rename" else "renamed", old,
                                    " -> '%s'" % it["name"] if cmd == "rename" else "", it["id"]))
         return {"ok": True, "id": it["id"], "item": old, "name": it.get("name")}
+
+    if cmd == "add":
+        name = (req.get("name") or "").strip()
+        if not name:
+            return {"error": "no-name", "detail": "cred add <name> --username <u> ..."}
+        if not session_ok():
+            return {"error": "locked", "item": name}
+        try:
+            sync_if_stale()
+        except Exception as e:
+            log("sync_if_stale err: %s" % e)
+        # One name → one item. A second item with the same name would turn every later
+        # `cred with <name>` into AMBIGUOUS, so an existing item is reported, never duplicated.
+        r = bw(["list", "items", "--search", name], state["session"])
+        if r.returncode != 0:
+            return {"error": "vault-unreadable", "item": name, "detail": r.stderr.strip()[:160]}
+        same = [i for i in json.loads(r.stdout or "[]") if (i.get("name") or "").lower() == name.lower()]
+        if same:
+            return {"error": "exists", "item": name, "id": same[0].get("id"),
+                    "username": (same[0].get("login") or {}).get("username")}
+        src = req.get("source") or {}
+        if "file" in src:
+            try:
+                with open(os.path.expanduser(src["file"])) as f:
+                    password = f.read().strip()
+            except Exception as e:
+                return {"error": "unreadable-file", "item": name, "detail": str(e)[:160]}
+        elif "value" in src:                          # typed by the human at a `--prompt`
+            password = (src.get("value") or "").strip()
+        else:
+            password = generate_password(int(src.get("length") or 24))
+        if not password:
+            return {"error": "empty-secret", "item": name}
+        uri = (req.get("uri") or "").strip()
+        item = {"organizationId": None, "collectionIds": None, "folderId": None, "type": 1,
+                "name": name, "notes": req.get("notes") or None, "favorite": False, "fields": [],
+                "login": {"uris": ([{"match": None, "uri": uri}] if uri else []),
+                          "username": req.get("username") or None, "password": password, "totp": None},
+                "secureNote": None, "card": None, "identity": None, "reprompt": 0}
+        # The item JSON carries the password, so it goes in on stdin, never in argv.
+        r = bw(["create", "item"], state["session"],
+               input=base64.b64encode(json.dumps(item).encode()).decode())
+        if r.returncode != 0 or not (r.stdout or "").strip():
+            return {"error": "create-failed", "item": name, "detail": r.stderr.strip()[:200]}
+        created = json.loads(r.stdout)
+        try:
+            do_sync("add")
+        except Exception as e:
+            log("sync err on add: %s" % e)
+        # The agent asked for this account to exist; letting it log in with the password it
+        # just had the daemon create is no widening of trust, so the item is authorized now.
+        with slock:
+            state["scopes"].add(name)
+        log("added '%s' (id %s, %s) for %s; authorized" % (name, created.get("id"),
+            "generated" if "file" not in src and "value" not in src else "supplied", req.get("requester", "an agent")))
+        return {"ok": True, "id": created.get("id"), "name": name,
+                "generated": ("file" not in src and "value" not in src)}
 
     return {"error": "unknown-cmd", "detail": str(cmd)}
 

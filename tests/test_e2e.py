@@ -27,7 +27,7 @@ class E2E(unittest.TestCase):
             json.dump(cfg, f)
         os.chmod(FAKE_BW, 0o755)
         self.env = dict(os.environ)
-        # A per-test copy: archive and rename write to the vault.
+        # A per-test copy: add, archive and rename write to the vault.
         self.vault = os.path.join(self.tmp, "vault.json")
         shutil.copy(VAULT, self.vault)
         self.env.update(CRED_CONFIG=self.cfg_path, FAKE_BW_VAULT=self.vault)
@@ -177,6 +177,58 @@ class E2E(unittest.TestCase):
                              'printf "%s|%s|%s|%s|%s" "$CRED" "$CRED_CARD_EXP_MONTH" "$CRED_CARD_EXP_YEAR" '
                              '"$CRED_CARD_CVV" "$CRED_CARD_NAME"')
         self.assertEqual(o, "4111111111111111|11|2030|123|Card Holder")
+
+    # ---- add: an agent registers an account without ever holding the password ----
+    def test_add_generates_stores_and_authorizes(self):
+        rc, o, e = self.cred("add", "portal.example", "--username", "me@x", "--uri",
+                             "https://portal.example", "--generate")
+        self.assertTrue(o.startswith("cred: LOCKED"), o)          # needs an open session first
+        self.assertNotEqual(rc, 0)
+        self.cred("unlock", "github.com", pw=PW)                   # any unlock opens the session
+        rc, o, e = self.cred("add", "portal.example", "--username", "me@x", "--uri",
+                             "https://portal.example", "--generate")
+        self.assertTrue(o.startswith("cred: ADDED  item=portal.example  id=id-"), o)
+        self.assertEqual(rc, 0)
+        # the item is in the vault with the metadata, and find never shows the password
+        rc, o, e = self.cred("find", "portal.example")
+        self.assertIn("portal.example  | user=me@x  | https://portal.example", o)
+        # authorized without a second unlock; the secret is a real generated password
+        rc, o, e = self.cred("with", "portal.example", "-c", 'printf "%s" "$CRED"')
+        self.assertEqual(rc, 0, o + e)
+        self.assertEqual(len(o), 24)
+        self.assertTrue(any(c.isdigit() for c in o) and any(c in "-_!@#$%" for c in o), o)
+        self.assertNotIn(o, self.cred("find", "portal.example")[1])
+        self.assertNotIn(o, self.cred("status")[1])
+        # stable: a second fetch returns the same value (it is stored, not regenerated)
+        self.assertEqual(self.cred("with", "portal.example", "-c", 'printf "%s" "$CRED"')[1], o)
+        # a second add with the same name is refused, not duplicated
+        rc, o2, e = self.cred("add", "portal.example", "--username", "other", "--generate")
+        self.assertTrue(o2.startswith("cred: EXISTS  item=portal.example"), o2)
+        self.assertEqual(rc, 2)
+        with open(self.vault) as f:
+            self.assertEqual(len([i for i in json.load(f) if i["name"] == "portal.example"]), 1)
+
+    def test_add_from_file_stores_exactly_that_secret(self):
+        self.cred("unlock", "github.com", pw=PW)
+        pw_file = os.path.join(self.tmp, "existing.txt")
+        with open(pw_file, "w") as f:
+            f.write("pre-existing-secret\n")
+        rc, o, e = self.cred("add", "legacy.example", "--username", "u", "--from-file", pw_file)
+        self.assertTrue(o.startswith("cred: ADDED  item=legacy.example"), o)
+        self.assertIn("password stored", o)
+        rc, o, e = self.cred("with", "legacy.example", "-c", 'printf "%s" "$CRED"')
+        self.assertEqual(o, "pre-existing-secret")
+        # an empty file stores nothing
+        open(pw_file, "w").close()
+        rc, o, e = self.cred("add", "empty.example", "--username", "u", "--from-file", pw_file)
+        self.assertIn("empty-secret", o)
+        self.assertNotEqual(rc, 0)
+
+    def test_add_usage(self):
+        rc, o, e = self.cred("add", "x.example", "--username", "u")          # no source
+        self.assertNotEqual(rc, 0); self.assertIn("usage", (o + e).lower())
+        rc, o, e = self.cred("add", "x.example", "--generate", "--from-file", "/dev/null")   # two sources
+        self.assertNotEqual(rc, 0); self.assertIn("usage", (o + e).lower())
 
     def test_unlock_requires_item(self):
         # The bare no-argument form is gone; whole-vault access is the explicit "*" scope above.
