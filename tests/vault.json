@@ -11,5 +11,8 @@
    "login": {"username": "x", "uris": []}},
   {"id": "id-card", "name": "test-visa",
    "card": {"cardholderName": "Card Holder", "brand": "Visa", "number": "4111111111111111",
-            "expMonth": "11", "expYear": "2030", "code": "123"}}
+            "expMonth": "11", "expYear": "2030", "code": "123"}},
+  {"id": "id-bank", "name": "bank.example",
+   "login": {"username": "me", "password": "bank-secret", "uris": [{"uri": "https://bank.example"}]},
+   "fields": [{"name": "PIN", "value": "123456", "type": 1}, {"name": "security answer", "value": "blue", "type": 1}]}
 ]

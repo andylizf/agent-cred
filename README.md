@@ -117,6 +117,10 @@ variable of the command it runs. There are two forms:
   expands. Use it when a tool only accepts the value as an **argument**
   (e.g. `curl -u "user:$CRED"`). `cred` supplies the shell — you never write `bash -c` yourself.
 
+A card item also sets `$CRED_CARD_NAME`, `_BRAND`, `_EXP_MONTH`, `_EXP_YEAR` and `_CVV`. Each
+custom field on the item arrives as `$CRED_FIELD_<NAME>`, upper-cased with non-alphanumerics as
+`_` (a field `PIN` becomes `$CRED_FIELD_PIN`), in the same environment and nowhere else.
+
 > A literal `$CRED` only expands inside a shell. If a tool needs the value as an argument, use
 > the **`-c` form** so a shell expands it. The `-- <argv>` form runs with no shell, so a literal
 > `$CRED` there is passed verbatim (you'd send the string `$CRED`, not the secret). Never

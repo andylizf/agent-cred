@@ -11,6 +11,8 @@ never OUT to your stdout/context.
                                             value as an ARGUMENT. Reference "$CRED"; NEVER print it.
                                             A card item gives its number as $CRED plus
                                             $CRED_CARD_NAME/_BRAND/_EXP_MONTH/_EXP_YEAR/_CVV.
+                                            Each custom field arrives as $CRED_FIELD_<NAME>
+                                            (upper-cased, non-alphanumerics as _), e.g. $CRED_FIELD_PIN.
   cred with <id|name> -- <argv…>            fetch → exec argv DIRECTLY (no shell). Best when the
                                             tool reads $CRED from its ENVIRONMENT — the secret
                                             then never appears in argv or in `ps`.
@@ -42,7 +44,7 @@ Every response starts with a machine-readable line `cred: <STATE> ...`. Lines st
 with `→ agent:` or `→ human:` tell you the single next action. Read the FULL output and do
 what it says; never grep it away, never wrap `cred with` in a `timeout`.
 """
-import getpass, json, os, socket, sys
+import getpass, json, os, re, socket, sys
 
 HOME = os.path.expanduser("~")
 
@@ -222,6 +224,8 @@ def main():
                          ("expYear", "EXP_YEAR"), ("code", "CVV")):
             if key in card:
                 env["CRED_CARD_" + var] = card[key]
+        for name, value in (r.get("fields") or {}).items():   # custom field "PIN" -> $CRED_FIELD_PIN
+            env["CRED_FIELD_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()] = value
         os.execvpe(child[0], child, env)              # child inherits $CRED; cred outputs nothing itself
 
     elif cmd == "add":

@@ -328,6 +328,11 @@ def handle(req):
         resp = {"secret": secret, "item": it.get("name") or item}
         if card.get("number"):
             resp["card"] = {k: card.get(k) or "" for k in ("cardholderName", "brand", "expMonth", "expYear", "code")}
+        # Custom fields travel with the secret, since a login can need a second value (a PIN,
+        # a security answer) stored on the same item; they reach the child's env, never stdout.
+        fields = {f.get("name"): f.get("value") or "" for f in (it.get("fields") or []) if f.get("name")}
+        if fields:
+            resp["fields"] = fields
         return resp
 
     if cmd in ("archive", "unarchive", "rename"):

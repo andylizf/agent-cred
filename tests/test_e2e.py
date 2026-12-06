@@ -178,6 +178,15 @@ class E2E(unittest.TestCase):
                              '"$CRED_CARD_CVV" "$CRED_CARD_NAME"')
         self.assertEqual(o, "4111111111111111|11|2030|123|Card Holder")
 
+    def test_custom_fields_reach_the_env_only(self):
+        self.cred("unlock", "bank.example", pw=PW)
+        rc, o, e = self.cred("with", "bank.example", "-c",
+                             'printf "%s|%s|%s" "$CRED" "$CRED_FIELD_PIN" "$CRED_FIELD_SECURITY_ANSWER"')
+        self.assertEqual(o, "bank-secret|123456|blue")
+        self.assertNotIn("123456", e)
+        rc, o, e = self.cred("find", "bank.example")
+        self.assertNotIn("123456", o + e)
+
     # ---- add: an agent registers an account without ever holding the password ----
     def test_add_generates_stores_and_authorizes(self):
         rc, o, e = self.cred("add", "portal.example", "--username", "me@x", "--uri",
